@@ -3,24 +3,15 @@
 void MAX6675::begin() {
     pinMode(cs_, OUTPUT);
     digitalWrite(cs_, HIGH);
-    pinMode(sck_, OUTPUT);
-    digitalWrite(sck_, LOW);
-    pinMode(so_, INPUT_PULLUP);  // missing chip reads 0xFFFF, not 0 °C
 }
 
 uint16_t MAX6675::readRaw() {
-    uint16_t v = 0;
+    spi_.beginTransaction(settings_);
     digitalWrite(cs_, LOW);
-    delayMicroseconds(10);
-    // Data is valid on SCK falling edge; MSB first, 16 bits.
-    for (int i = 15; i >= 0; --i) {
-        digitalWrite(sck_, HIGH);
-        delayMicroseconds(10);
-        if (digitalRead(so_)) v |= (1u << i);
-        digitalWrite(sck_, LOW);
-        delayMicroseconds(10);
-    }
-    digitalWrite(cs_, HIGH);  // starts a new conversion
+    delayMicroseconds(1);
+    uint16_t v = spi_.transfer16(0);  // MSB first, 16 bits
+    digitalWrite(cs_, HIGH);          // starts a new conversion
+    spi_.endTransaction();
     return v;
 }
 
