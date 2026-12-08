@@ -1,0 +1,8 @@
+; Copy to furnace_local.ini (git-ignored) and fill in. Any key left out keeps
+; the value from platformio.ini's [furnace] section. Values can also come from
+; the environment, e.g. wifi_pass = ${sysenv.FURNACE_WIFI_PASS}
+[furnace]
+wifi_ssid = MyNetwork
+wifi_pass = my-wifi-password
+web_pass = something-better
+; ap_ssid, ap_pass, hostname, web_user, ota_pass

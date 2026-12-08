@@ -1,2 +1,4 @@
 .pio/
 .vscode/
+furnace_local*.ini
+!furnace_local.ini.example
