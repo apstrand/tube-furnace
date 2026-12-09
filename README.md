@@ -51,14 +51,26 @@ end makes the whole travel usable.
 
 Modes, chosen with the two buttons on the LCD or the web page:
 
-- **MANUAL**: heater fully on.
+- **MANUAL**: heater on at the power cap (from the API, any power up to it).
 - **AUTO**: TC1 follows a setpoint that moves toward the target no faster than
   the max rate (in both directions; cooling is passive). If TC1 falls more
-  than `CTRL_MAX_LEAD_C` behind, the setpoint waits for it. A PI controller
-  switches the heater on for a share of every 2 s (shown as power). The
-  starting gains in `config.h` (`CTRL_KP`, `CTRL_KI`) are gentle guesses: tune
-  them on the real furnace.
+  than `CTRL_MAX_LEAD_C` behind, the setpoint waits for it. The setpoint eases into the target over the last few
+  degrees (`CTRL_APPROACH_S`) so heat still on its way doesn't overshoot.
+  The heater on-time fraction (shown as power, capped at `max_power`, default 10%) is
+  mostly feed-forward: the power to hold the setpoint (`ff_loss` per °C above
+  ambient) plus the power to ramp it (rate / `ff_heat`). A PI loop trims
+  the rest. This furnace is well insulated with a very strong heater: about
+  0.18% holds 70 °C, full power would heat it ~29 °C/s, and TC1 lags the heat
+  by about 70 s. Values in `config.h` were measured on it with
+  `tools/tune.py open` and checked with `tools/tune.py step` (70 °C at 4 °C/min
+  from 31 °C: overshoot 0.75 °C, then held within ±0.25 °C).
 - Pressing the active button again switches the heater off.
+
+The heater is switched with slow time-proportioning: once every
+`HEATER_WINDOW_MS` (10 s) it is on for power × 10 s, so 1% is a single
+100 ms pulse. Pulses shorter than `HEATER_MIN_ON_MS` (10 ms) are saved up and
+delivered together, so the MOSFET (or an SSR or relay behind it) always gets a
+pulse long enough to switch fully. Switching off takes effect at once.
 
 Either mode is refused, or stopped, if either thermocouple reads open or
 exceeds `HEATER_MAX_C` (900 °C). The heater is also forced off during firmware
@@ -117,6 +129,35 @@ history is kept in RAM and is lost on restart. Basic auth over plain HTTP
 only protects against casual access, so keep the board on a trusted network.
 
 The heater switches off during any firmware update and before any restart.
+
+### REST API
+
+All endpoints use the web login (HTTP basic auth). POST bodies are form
+encoded (`curl -d key=value`). Errors come back as `{"ok":false,"error":"..."}`
+with status 400.
+
+| Endpoint | |
+|---|---|
+| `GET /api/status` | Temperatures (`tc1`, `tc2`, `tc1_raw`, `tc2_raw`), `mode`, `power` (%), `target`, `rate`, `remote`, `sp`, controller terms `ff` `p` `i` `d`, gains, `max_c`, `max_power`, `trip`, knob mV, `ms` (device clock) |
+| `GET /api/history` | Last 2 h at 2 s: `[tc1, tc2, setpoint, power %]` per sample |
+| `POST /api/mode` | `mode=off\|manual\|auto`; for manual optionally `power=<%>` |
+| `GET/POST /api/control` | Any subset of: `target` (°C) and `rate` (°C/min), which take over from the knobs until one is turned; `knobs=1` to hand back; `kp`, `ki`, `kd`, `ff_loss`, `ff_heat` (`ff_heat=0` disables ramp feed-forward); `max_power` (%); `save=1` keeps gains, feed-forward and max power across restarts; `max_c` (trip temperature, back to 900 °C on restart); `manual_power` (%) |
+| `GET/POST /api/config` | Network settings (see Settings on the page) |
+| `POST /update` | Firmware upload (`curl -F firmware=@firmware.bin`) |
+
+Example: hold 70 °C with a 100 °C trip:
+
+```sh
+F="-u admin:furnace http://tube-furnace.local"
+curl -d max_c=100 $F/api/control
+curl -d target=70 -d rate=4 $F/api/control
+curl -d mode=auto $F/api/mode
+```
+
+`tools/tune.py` uses the API to run tuning experiments (`open`: fixed
+power then off, to measure the furnace; `step`: closed-loop run to a target;
+`relay`: relay oscillation), logs them to CSV, and always switches the heater off when it
+stops.
 
 ## Firmware updates over the air
 

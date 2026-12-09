@@ -36,11 +36,27 @@ constexpr float TARGET_MIN_C = 0, TARGET_MAX_C = 850, TARGET_STEP_C = 5;
 constexpr float RATE_MIN = 1, RATE_MAX = 20, RATE_STEP = 0.5f;   // °C per minute
 
 // --- Auto mode controller (regulates TC1; TC2 only takes part in the safety trips) ---
-// Gains are deliberately gentle; tune them on the real furnace.
-constexpr float CTRL_KP = 0.02f;          // output per °C of error (50 °C behind = full power)
-constexpr float CTRL_KI = 0.0002f;        // output per °C·s of accumulated error
-constexpr uint32_t CTRL_WINDOW_MS = 2000; // time-proportioning period of the heater output
+// The furnace is well insulated and the heater very strong (measured at 70 °C:
+// full power would heat it ~28 °C/s, holding takes ~0.09%), and heat shows on
+// TC1 only 30-60 s later, by an amount that varies. So the controller mostly
+// feeds forward the power the setpoint needs (losses + ramp), and the PID only
+// trims, gently enough to wait out the delay. Output is 0..1.
+constexpr float CTRL_FF_LOSS = 0.000035f;   // hold power per °C above CTRL_AMBIENT_C
+constexpr float CTRL_FF_HEAT = 29.2f;       // °C/s the furnace rises per unit of power
+constexpr float CTRL_AMBIENT_C = 20.0f;
+constexpr float CTRL_KP = 0.0005f;        // output per °C of error
+constexpr float CTRL_KI = 0.0000015f;     // output per °C·s of accumulated error
+constexpr float CTRL_KD = 0;              // output per °C/s of rise
+constexpr float CTRL_D_SMOOTHING = 0.05f; // smoothing of the derivative per reading (1 = none)
+constexpr float CTRL_MAX_POWER = 0.10f;   // cap on heater power in Auto and Manual
+// These are defaults: gains set over the API with save=1 are kept in NVS.
+// Heater output is slow time-proportioning: on for power × window once per window.
+// Long pulses switch cleanly (MOSFET, SSR or relay); the furnace smooths the ripple.
+constexpr uint32_t HEATER_WINDOW_MS = 10000;
+constexpr uint32_t HEATER_MIN_ON_MS = 10;   // shorter pulses are saved up (≥ one mains half-cycle)
 constexpr float CTRL_MAX_LEAD_C = 20;     // setpoint waits if TC1 lags it by more than this
+constexpr float CTRL_APPROACH_S = 180;    // setpoint eases into the target with this time constant,
+                                          // so heat still in transit doesn't overshoot it
 
 // MAX6675 needs >= 220 ms per conversion; 500 ms measured noticeably less noisy than 250 ms
 constexpr uint32_t TC_READ_INTERVAL_MS = 500;

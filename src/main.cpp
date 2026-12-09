@@ -3,6 +3,8 @@
 #include <Wire.h>
 #include <U8g2lib.h>
 #include <driver/gpio.h>
+#include <esp_timer.h>
+#include <Preferences.h>
 #include <MAX6675.h>
 #include <FT6x36.h>
 #include "config.h"
@@ -27,10 +29,14 @@ static LagComp<TC_SLOPE_SAMPLES> comp1(TC1_TAU_S), comp2(TC2_TAU_S);
 static Mode mode = Mode::Off;
 static bool heaterOn = false;
 static float power = 0;            // 0..1
+static float manualPower = 1;      // 0..1, Manual mode
 static RampPI pid;
 static const char *tripReason = nullptr;
 static int ainMv[2] = {0, 0};
 static float target = TARGET_MIN_C, rate = RATE_MIN;
+static float knobTarget = -1000, knobRate = -1000;   // last values the knobs set
+static bool remoteTarget = false;   // target/rate set over the API until a knob moves
+static float maxC = HEATER_MAX_C;   // trip temperature; can be lowered over the API
 
 // Landscape layout (480x320)
 constexpr int TEMP_Y = 40, TEMP_W = 230, TEMP_H = 110;
@@ -47,16 +53,59 @@ const char *modeName(Mode m) {
     }
 }
 
-static void setHeater(bool on) {
-    heaterOn = on;
-    digitalWrite(PIN_HEATER, on ? HIGH : LOW);
+// Heater output: slow time-proportioning. Every HEATER_WINDOW_MS the heater is
+// switched on for power × window, then off by a one-shot timer, so even 0.1%
+// is one clean 10 ms pulse instead of a stream of 100 µs ones. Pulses shorter
+// than HEATER_MIN_ON_MS are carried over until they add up to one.
+static bool heaterOk = false;              // heater timers created
+static esp_timer_handle_t windowTimer, offTimer;
+static volatile float heaterPower = 0;  // 0..1, read at each window start
+static float heaterCarryUs = 0;         // energy owed from skipped short pulses
+
+static void heaterOffCb(void *) { gpio_set_level((gpio_num_t)PIN_HEATER, 0); }
+
+static void heaterWindowCb(void *) {
+    float p = heaterPower;
+    if (p <= 0) {
+        heaterCarryUs = 0;
+        gpio_set_level((gpio_num_t)PIN_HEATER, 0);
+        return;
+    }
+    const float windowUs = HEATER_WINDOW_MS * 1000.0f;
+    float onUs = fminf(p * windowUs + heaterCarryUs, windowUs);
+    if (onUs < HEATER_MIN_ON_MS * 1000.0f) {
+        heaterCarryUs = onUs;
+        return;
+    }
+    heaterCarryUs = 0;
+    esp_timer_stop(offTimer);
+    gpio_set_level((gpio_num_t)PIN_HEATER, 1);
+    if (onUs < windowUs) esp_timer_start_once(offTimer, (uint64_t)onUs);
+    if (heaterPower <= 0) gpio_set_level((gpio_num_t)PIN_HEATER, 0);  // switched off meanwhile
 }
 
-// Time-proportional output: on for `power` of every CTRL_WINDOW_MS.
-static void applyOutput(uint32_t now) {
-    bool on = mode == Mode::Manual ||
-              (mode == Mode::Auto && (now % CTRL_WINDOW_MS) < power * CTRL_WINDOW_MS);
-    if (on != heaterOn) setHeater(on);
+// Heater power from `power`, capped at max power; 0 unless Manual or Auto.
+// Switching to 0 turns the heater off at once; other changes take effect at the next window.
+static void applyOutput(uint32_t) {
+    float p = (mode == Mode::Off || !heaterOk) ? 0 : fminf(power, pid.cap);
+    if (p == heaterPower) return;
+    heaterPower = p;
+    heaterOn = p > 0;
+    if (p <= 0) {
+        if (heaterOk) esp_timer_stop(offTimer);
+        gpio_set_level((gpio_num_t)PIN_HEATER, 0);
+    }
+}
+
+static bool heaterBegin() {
+    esp_timer_create_args_t off = {}, win = {};
+    off.callback = heaterOffCb;
+    off.name = "heater_off";
+    win.callback = heaterWindowCb;
+    win.name = "heater_win";
+    return esp_timer_create(&off, &offTimer) == ESP_OK &&
+           esp_timer_create(&win, &windowTimer) == ESP_OK &&
+           esp_timer_start_periodic(windowTimer, HEATER_WINDOW_MS * 1000ULL) == ESP_OK;
 }
 
 static void drawOled() {
@@ -68,17 +117,19 @@ static void drawOled() {
     oled.drawStr(0, 7, buf);
     if (r1.ok) {
         snprintf(buf, sizeof(buf), "%.1f", r1.c);
-        oled.setFont(u8g2_font_logisoso16_tn);
+        oled.setFont(u8g2_font_helvB10_tr);
         int w = oled.getStrWidth(buf);
-        oled.drawStr((72 - w) / 2, 30, buf);
+        oled.drawStr((72 - w) / 2, 21, buf);
     } else {
         oled.setFont(u8g2_font_6x12_tr);
-        oled.drawStr(6, 26, "NO PROBE");
+        oled.drawStr(12, 21, "NO PROBE");
     }
-    // Bottom line: raw knob readings in mV.
-    snprintf(buf, sizeof(buf), "A1 %4d A2 %4d", ainMv[0], ainMv[1]);
-    oled.setFont(u8g2_font_4x6_tr);
-    oled.drawStr(0, 39, buf);
+    // Bottom line: raw knob readings in mV, AIN1 left, AIN2 right.
+    oled.setFont(u8g2_font_8x13_tr);
+    snprintf(buf, sizeof(buf), "%d", ainMv[0]);
+    oled.drawStr(0, 38, buf);
+    snprintf(buf, sizeof(buf), "%d", ainMv[1]);
+    oled.drawStr(72 - oled.getStrWidth(buf), 38, buf);
     oled.sendBuffer();
 }
 
@@ -116,7 +167,7 @@ static void drawInfo() {
     if (mode == Mode::Auto) snprintf(v[2], sizeof(v[2]), "%.0f C", pid.setpoint());
     else snprintf(v[2], sizeof(v[2]), "--");
     snprintf(v[3], sizeof(v[3]), "%.0f%%", power * 100);
-    static const char *labels[] = {"Target", "Max rate", "Setpoint", "Power"};
+    const char *labels[] = {remoteTarget ? "Target (remote)" : "Target", "Max rate", "Setpoint", "Power"};
     static const int xs[] = {0, 105, 245, 360};
     for (int i = 0; i < 4; i++) {
         s.setTextDatum(textdatum_t::top_left);
@@ -178,7 +229,7 @@ static void setMode(Mode m) {
     if (m == mode) return;
     mode = m;
     if (m == Mode::Auto) pid.start(r1.c);
-    power = m == Mode::Manual ? 1 : 0;
+    power = m == Mode::Manual ? fminf(manualPower, pid.cap) : 0;
     applyOutput(millis());
     drawButtons();
     drawInfo();
@@ -187,14 +238,96 @@ static void setMode(Mode m) {
 
 // Reason the heater may not run now, or nullptr.
 static const char *unsafeReason() {
+    if (!heaterOk) return "Heater timer failed";
     if (!r1.ok || !r2.ok) return "Thermocouple fault";
-    if (fmaxf(r1.c, raw1.c) > HEATER_MAX_C || fmaxf(r2.c, raw2.c) > HEATER_MAX_C) return "Over temperature";
+    if (fmaxf(r1.c, raw1.c) > maxC || fmaxf(r2.c, raw2.c) > maxC) return "Over temperature";
     return nullptr;
 }
 
 AppStatus appStatus() {
-    return {r1, r2, mode, heaterOn, power, target, rate,
-            mode == Mode::Auto ? pid.setpoint() : 0.0f, tripReason, ainMv[0], ainMv[1]};
+    bool a = mode == Mode::Auto;
+    return {r1, r2, raw1, raw2, mode, heaterOn, power, manualPower, target, rate, remoteTarget,
+            a ? pid.setpoint() : 0.0f, a ? pid.pTerm() : 0.0f, a ? pid.iTerm() : 0.0f, a ? pid.dTerm() : 0.0f,
+            a ? pid.ffTerm() : 0.0f, pid.gains.kp, pid.gains.ki, pid.gains.kd, pid.gains.ffLoss, pid.gains.ffHeat, maxC, pid.cap, tripReason, ainMv[0], ainMv[1]};
+}
+
+const char *appSetManualPower(float p) {
+    if (!(p >= 0 && p <= 1)) return "power must be 0..1";
+    manualPower = p;
+    if (mode == Mode::Manual) power = fminf(p, pid.cap);
+    Serial.printf("manual power %.0f%%\n", p * 100);
+    return nullptr;
+}
+
+const char *appSetTarget(float t, float r) {
+    if (!(t >= TARGET_MIN_C && t <= TARGET_MAX_C)) return "target out of range";
+    if (!(r >= 0.1f && r <= 100)) return "rate must be 0.1..100 C/min";
+    target = t;
+    rate = r;
+    remoteTarget = true;
+    drawInfo();
+    Serial.printf("remote target %.1f C, rate %.1f C/min\n", t, r);
+    return nullptr;
+}
+
+void appUseKnobs() {
+    remoteTarget = false;
+    target = knobTarget;
+    rate = knobRate;
+    drawInfo();
+    Serial.println("target and rate back on the knobs");
+}
+
+static void loadGains() {
+    Preferences p;
+    p.begin("ctrl", true);
+    pid.gains.kp = p.getFloat("kp", CTRL_KP);
+    pid.gains.ki = p.getFloat("ki", CTRL_KI);
+    pid.gains.kd = p.getFloat("kd", CTRL_KD);
+    pid.gains.ffLoss = p.getFloat("ff_loss", CTRL_FF_LOSS);
+    pid.gains.ffHeat = p.getFloat("ff_heat", CTRL_FF_HEAT);
+    pid.cap = p.getFloat("max_power", CTRL_MAX_POWER);
+    p.end();
+}
+
+const char *appSetMaxPower(float pw, bool save) {
+    if (!(pw > 0 && pw <= 1)) return "max_power must be above 0 and at most 100";
+    pid.cap = pw;
+    if (mode == Mode::Manual) power = fminf(manualPower, pw);
+    if (save) {
+        Preferences p;
+        p.begin("ctrl", false);
+        p.putFloat("max_power", pw);
+        p.end();
+    }
+    Serial.printf("max power %.2f%%%s\n", pw * 100, save ? " (saved)" : "");
+    return nullptr;
+}
+
+const char *appSetGains(float kp, float ki, float kd, float ffLoss, float ffHeat, bool save) {
+    if (!(kp >= 0 && kp <= 10 && ki >= 0 && ki <= 1 && kd >= 0 && kd <= 1000)) return "gain out of range";
+    if (!(ffLoss >= 0 && ffLoss <= 0.01f && ffHeat >= 0 && ffHeat <= 100000)) return "feed-forward out of range";
+    pid.gains = {kp, ki, kd, ffLoss, ffHeat};
+    if (save) {
+        Preferences p;
+        p.begin("ctrl", false);
+        p.putFloat("kp", kp);
+        p.putFloat("ki", ki);
+        p.putFloat("kd", kd);
+        p.putFloat("ff_loss", ffLoss);
+        p.putFloat("ff_heat", ffHeat);
+        p.end();
+    }
+    Serial.printf("gains kp=%g ki=%g kd=%g ff_loss=%g ff_heat=%g%s\n", kp, ki, kd, ffLoss, ffHeat,
+                  save ? " (saved)" : "");
+    return nullptr;
+}
+
+const char *appSetMaxC(float c) {
+    if (!(c >= 30 && c <= HEATER_MAX_C)) return "max_c must be 30..HEATER_MAX_C";
+    maxC = c;
+    Serial.printf("trip temperature %.1f C\n", c);
+    return nullptr;
 }
 
 const char *appSetMode(Mode m) {
@@ -231,7 +364,10 @@ static void pollTouch() {
         Serial.printf("touch raw=(%u,%u) screen=(%d,%d)\n", rx, ry, x, y);
         if (y >= BTN_Y && y < BTN_Y + BTN_H) {
             if (x >= BTN_MAN_X && x < BTN_MAN_X + BTN_W)
+            {
+                if (mode != Mode::Manual) manualPower = 1;   // the touch button is always full power
                 appSetMode(mode == Mode::Manual ? Mode::Off : Mode::Manual);
+            }
             else if (x >= BTN_AUTO_X && x < BTN_AUTO_X + BTN_W)
                 appSetMode(mode == Mode::Auto ? Mode::Off : Mode::Auto);
         }
@@ -259,12 +395,16 @@ static void pollAnalog() {
         for (int n = 0; n < AIN_SAMPLES; n++) sum += analogReadMilliVolts(pins[i]);
         ainMv[i] = sum / AIN_SAMPLES;
     }
-    float t = knob(smoothed[0], first ? -1000 : target, ainMv[0], TARGET_MIN_C, TARGET_MAX_C, TARGET_STEP_C);
-    float r = knob(smoothed[1], first ? -1000 : rate, ainMv[1], RATE_MIN, RATE_MAX, RATE_STEP);
+    float t = knob(smoothed[0], first ? -1000 : knobTarget, ainMv[0], TARGET_MIN_C, TARGET_MAX_C, TARGET_STEP_C);
+    float r = knob(smoothed[1], first ? -1000 : knobRate, ainMv[1], RATE_MIN, RATE_MAX, RATE_STEP);
     first = false;
-    if (t != target || r != rate) {
-        if (t != target) Serial.printf("ain1_mv=%d target_c=%.0f\n", ainMv[0], t);
-        if (r != rate) Serial.printf("ain2_mv=%d rate_c_per_min=%.1f\n", ainMv[1], r);
+    if (t != knobTarget || r != knobRate) {
+        if (t != knobTarget) Serial.printf("ain1_mv=%d target_c=%.0f\n", ainMv[0], t);
+        if (r != knobRate) Serial.printf("ain2_mv=%d rate_c_per_min=%.1f\n", ainMv[1], r);
+        knobTarget = t;
+        knobRate = r;
+        if (remoteTarget) Serial.println("knob moved: target and rate back on the knobs");
+        remoteTarget = false;   // turning a knob always takes control back
         target = t;
         rate = r;
         drawInfo();
@@ -286,6 +426,7 @@ void setup() {
     // Heater off first thing (gate also has a pull-down for boot/reset).
     pinMode(PIN_HEATER, OUTPUT);
     digitalWrite(PIN_HEATER, LOW);
+    heaterOk = heaterBegin();
 
     Serial.begin(115200);
     pinMode(PIN_LED, OUTPUT);
@@ -322,6 +463,9 @@ void setup() {
     tc2.begin();
     delay(500);  // let the MAX6675s finish their first conversion
 
+    Serial.printf("heater window %u ms, min pulse %u ms: %s\n", (unsigned)HEATER_WINDOW_MS, (unsigned)HEATER_MIN_ON_MS, heaterOk ? "ok" : "FAILED, heater disabled");
+    if (!heaterOk) tripReason = "Heater timer failed";
+    loadGains();
     netBegin();
 }
 

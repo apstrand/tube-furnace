@@ -30,7 +30,7 @@ uint32_t restartAt = 0;
 constexpr int16_t NO_TEMP = INT16_MIN;
 struct Sample {
     int16_t a, b, sp;   // TC1, TC2, auto setpoint (NO_TEMP outside auto)
-    uint8_t power;      // heater power, percent
+    uint16_t power;     // heater power, hundredths of a percent
 };
 Sample hist[HISTORY_LEN];
 uint32_t histCount = 0, lastHistAt = 0;
@@ -114,7 +114,7 @@ void appendSample(String &o, const Sample &s) {
     appendTemp(o, s.b);
     o += ',';
     appendTemp(o, s.sp);
-    o += ',' + String(s.power) + ']';
+    o += ',' + String(s.power / 100.0f, 2) + ']';
 }
 
 bool auth() {
@@ -157,6 +157,27 @@ void startOta() {
     otaUp = true;
 }
 
+// Parses an optional numeric argument. Missing: leaves v alone, returns true.
+bool argFloat(const char *name, float &v) {
+    if (!server.hasArg(name)) return true;
+    String a = server.arg(name);
+    char *end;
+    float f = strtof(a.c_str(), &end);
+    if (a.isEmpty() || *end || isnan(f) || isinf(f)) return false;
+    v = f;
+    return true;
+}
+
+String g(float v) {
+    char b[20];
+    snprintf(b, sizeof(b), "%g", v);
+    return b;
+}
+
+void replyResult(const char *err) {
+    sendJson(err ? 400 : 200, err ? "{\"ok\":false,\"error\":" + jsonStr(err) + "}" : "{\"ok\":true}");
+}
+
 void handleStatus() {
     if (!auth()) return;
     AppStatus s = appStatus();
@@ -168,11 +189,23 @@ void handleStatus() {
     o += modeName(s.mode);
     o += "\",\"heater\":";
     o += s.heater ? "true" : "false";
-    o += ",\"power\":" + String(lroundf(s.power * 100));
-    o += ",\"target\":" + String(s.target, 0) + ",\"rate\":" + String(s.rate, 1);
+    o += ",\"power\":" + g(s.power * 100);
+    o += ",\"target\":" + String(s.target, 1) + ",\"rate\":" + String(s.rate, 1);
+    o += ",\"remote\":";
+    o += s.remote ? "true" : "false";
     o += ",\"sp\":";
-    if (s.mode == Mode::Auto) o += String(s.setpoint, 1);
+    if (s.mode == Mode::Auto) o += String(s.setpoint, 2);
     else o += "null";
+    o += ",\"tc1_raw\":";
+    appendTemp(o, quant(s.tc1Raw));
+    o += ",\"tc2_raw\":";
+    appendTemp(o, quant(s.tc2Raw));
+    o += ",\"manual_power\":" + String(s.manualPower * 100, 1);
+    o += ",\"kp\":" + g(s.kp) + ",\"ki\":" + g(s.ki) + ",\"kd\":" + g(s.kd);
+    o += ",\"ff_loss\":" + g(s.ffLoss) + ",\"ff_heat\":" + g(s.ffHeat);
+    o += ",\"p\":" + g(s.pTerm) + ",\"i\":" + g(s.iTerm) + ",\"d\":" + g(s.dTerm) + ",\"ff\":" + g(s.ffTerm);
+    o += ",\"max_c\":" + String(s.maxC, 1) + ",\"max_power\":" + g(s.maxPower * 100);
+    o += ",\"ms\":" + String(millis());
     o += ",\"trip\":";
     o += s.trip ? jsonStr(s.trip) : "null";
     o += ",\"ain1\":" + String(s.ain1Mv) + ",\"ain2\":" + String(s.ain2Mv);
@@ -199,9 +232,53 @@ void handleMode() {
         sendJson(400, "{\"ok\":false,\"error\":\"mode must be off, manual or auto\"}");
         return;
     }
-    const char *err = appSetMode(want);
+    const char *err = nullptr;
+    float pw;
+    if (!argFloat("power", pw)) err = "power must be a number";
+    else if (server.hasArg("power")) err = appSetManualPower(pw / 100);
+    if (!err) err = appSetMode(want);
     Serial.printf("web: mode %s requested%s%s\n", m.c_str(), err ? ", refused: " : "", err ? err : "");
-    sendJson(200, err ? "{\"ok\":false,\"error\":" + jsonStr(err) + "}" : "{\"ok\":true}");
+    replyResult(err);
+}
+
+// GET: current control settings. POST: change any subset of
+//   target (°C) and rate (°C/min): take over from the knobs (rate defaults to the current one)
+//   knobs=1: hand target and rate back to the knobs
+//   kp, ki, kd: controller gains (missing ones keep their value); save=1 keeps them in NVS
+//   ff_loss (power per °C above ambient), ff_heat (°C/s per unit power, 0 = off): feed-forward
+//   max_c: trip temperature (30..HEATER_MAX_C); resets to HEATER_MAX_C on restart
+//   manual_power: Manual mode power in percent
+//   max_power: cap on heater power in percent, Auto and Manual (save=1 keeps it)
+void handleControl() {
+    if (!auth()) return;
+    if (server.method() == HTTP_POST) {
+        AppStatus s = appStatus();
+        float t = s.target, r = s.rate, kp = s.kp, ki = s.ki, kd = s.kd, fl = s.ffLoss, fh = s.ffHeat, mc, mp, xp;
+        const char *err = nullptr;
+        bool okArgs = argFloat("target", t) && argFloat("rate", r) && argFloat("kp", kp) && argFloat("ki", ki) &&
+                      argFloat("kd", kd) && argFloat("ff_loss", fl) && argFloat("ff_heat", fh) && argFloat("max_c", mc) && argFloat("manual_power", mp) && argFloat("max_power", xp);
+        if (!okArgs) err = "values must be numbers";
+        if (!err && server.hasArg("max_c")) err = appSetMaxC(mc);
+        if (!err && server.hasArg("max_power")) err = appSetMaxPower(xp / 100, server.arg("save") == "1");
+        if (!err && server.hasArg("manual_power")) err = appSetManualPower(mp / 100);
+        if (!err && (server.hasArg("kp") || server.hasArg("ki") || server.hasArg("kd") || server.hasArg("ff_loss") ||
+                     server.hasArg("ff_heat") || server.hasArg("save")))
+            err = appSetGains(kp, ki, kd, fl, fh, server.arg("save") == "1");
+        if (!err && server.arg("knobs") == "1") appUseKnobs();
+        else if (!err && (server.hasArg("target") || server.hasArg("rate"))) err = appSetTarget(t, r);
+        Serial.printf("web: control %s%s\n", err ? "refused: " : "ok", err ? err : "");
+        if (err) {
+            replyResult(err);
+            return;
+        }
+    }
+    AppStatus s = appStatus();
+    sendJson(200, "{\"ok\":true,\"target\":" + String(s.target, 1) + ",\"rate\":" + String(s.rate, 2) +
+                      ",\"remote\":" + (s.remote ? "true" : "false") + ",\"kp\":" + g(s.kp) + ",\"ki\":" + g(s.ki) +
+                      ",\"kd\":" + g(s.kd) + ",\"ff_loss\":" + g(s.ffLoss) +
+                      ",\"ff_heat\":" + g(s.ffHeat) + ",\"max_c\":" + String(s.maxC, 1) +
+                      ",\"max_power\":" + g(s.maxPower * 100) + ",\"manual_power\":" + g(s.manualPower * 100) +
+                      "}");
 }
 
 void handleHistory() {
@@ -314,6 +391,7 @@ void setupRoutes() {
     });
     server.on("/api/status", HTTP_GET, handleStatus);
     server.on("/api/mode", HTTP_POST, handleMode);
+    server.on("/api/control", HTTP_ANY, handleControl);
     server.on("/api/history", HTTP_GET, handleHistory);
     server.on("/api/config", HTTP_GET, handleGetConfig);
     server.on("/api/config", HTTP_POST, handleSetConfig);
@@ -389,7 +467,7 @@ void netRecord(const AppStatus &s) {
     if (histCount && now - lastHistAt < HISTORY_INTERVAL_MS) return;
     lastHistAt = now;
     int16_t sp = s.mode == Mode::Auto ? (int16_t)lroundf(s.setpoint * 4) : NO_TEMP;
-    hist[histCount % HISTORY_LEN] = {quant(s.tc1), quant(s.tc2), sp, (uint8_t)lroundf(s.power * 100)};
+    hist[histCount % HISTORY_LEN] = {quant(s.tc1), quant(s.tc2), sp, (uint16_t)lroundf(s.power * 10000)};
     histCount++;
 }
 

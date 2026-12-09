@@ -2,3 +2,4 @@
 .vscode/
 furnace_local*.ini
 !furnace_local.ini.example
+__pycache__/
