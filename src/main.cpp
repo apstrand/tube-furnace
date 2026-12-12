@@ -6,6 +6,7 @@
 #include <esp_timer.h>
 #include <Preferences.h>
 #include <MAX6675.h>
+#include <MAX31856.h>
 #include <FT6x36.h>
 #include "config.h"
 #include "lcd.h"
@@ -20,11 +21,11 @@ LGFX lcd;
 LGFX_Sprite tempSprite(&lcd);
 LGFX_Sprite infoSprite(&lcd);
 FT6x36 touch(Wire);
-MAX6675 tc1(SPI, PIN_TC1_CS, TC_SPI_HZ);
+MAX31856 tc1(SPI, PIN_TC1_CS, TC_SPI_HZ);
 MAX6675 tc2(SPI, PIN_TC2_CS, TC_SPI_HZ);
 
 static Reading r1, r2;         // compensated (equal to raw when TCx_TAU_S is 0)
-static Reading raw1, raw2;     // straight from the MAX6675s
+static Reading raw1, raw2;     // straight from the converters
 static LagComp<TC_SLOPE_SAMPLES> comp1(TC1_TAU_S), comp2(TC2_TAU_S);
 static Mode mode = Mode::Off;
 static bool heaterOn = false;
@@ -240,6 +241,7 @@ static void setMode(Mode m) {
 static const char *unsafeReason() {
     if (!heaterOk) return "Heater timer failed";
     if (!r1.ok || !r2.ok) return "Thermocouple fault";
+    if (raw2.c >= TC2_FULL_SCALE_C) return "TC2 at full scale";
     if (fmaxf(r1.c, raw1.c) > maxC || fmaxf(r2.c, raw2.c) > maxC) return "Over temperature";
     return nullptr;
 }
@@ -459,9 +461,10 @@ void setup() {
 
     SPI.begin(PIN_SPI_SCK, PIN_SPI_MISO, PIN_SPI_MOSI, -1);
     gpio_pullup_en((gpio_num_t)PIN_SPI_MISO);  // no chip answering reads 0xFFFF, not 0 °C
-    tc1.begin();
+    bool tc1Found = tc1.begin();
     tc2.begin();
-    delay(500);  // let the MAX6675s finish their first conversion
+    delay(500);  // let both finish their first conversion
+    Serial.printf("TC1 MAX31856: %s\n", tc1Found ? "found" : "NOT found");
 
     Serial.printf("heater window %u ms, min pulse %u ms: %s\n", (unsigned)HEATER_WINDOW_MS, (unsigned)HEATER_MIN_ON_MS, heaterOk ? "ok" : "FAILED, heater disabled");
     if (!heaterOk) tripReason = "Heater timer failed";

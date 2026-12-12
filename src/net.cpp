@@ -29,7 +29,7 @@ uint32_t restartAt = 0;
 // Chart history: one sample every HISTORY_INTERVAL_MS, temps in 0.25 °C units.
 constexpr int16_t NO_TEMP = INT16_MIN;
 struct Sample {
-    int16_t a, b, sp;   // TC1, TC2, auto setpoint (NO_TEMP outside auto)
+    int16_t a, b, sp;   // TC1, TC2, auto setpoint in 1/16 °C (NO_TEMP outside auto)
     uint16_t power;     // heater power, hundredths of a percent
 };
 Sample hist[HISTORY_LEN];
@@ -100,12 +100,19 @@ void appendTemp(String &o, int16_t q) {
         o += "null";
     } else {
         char b[12];
-        snprintf(b, sizeof(b), "%.2f", q / 4.0f);
+        snprintf(b, sizeof(b), "%.2f", q / 16.0f);
         o += b;
     }
 }
 
-int16_t quant(const Reading &r) { return r.ok ? (int16_t)lroundf(r.c * 4) : NO_TEMP; }
+// 1/16 °C in an int16 covers -2047..2047 °C.
+int16_t quant(float c) { return (int16_t)lroundf(c * 16); }
+int16_t quant(const Reading &r) { return r.ok ? quant(r.c) : NO_TEMP; }
+
+void appendTemp(String &o, const Reading &r) {
+    if (!r.ok) o += "null";
+    else o += String(r.c, 2);
+}
 
 void appendSample(String &o, const Sample &s) {
     o += '[';
@@ -182,9 +189,9 @@ void handleStatus() {
     if (!auth()) return;
     AppStatus s = appStatus();
     String o = "{\"tc1\":";
-    appendTemp(o, quant(s.tc1));
+    appendTemp(o, s.tc1);
     o += ",\"tc2\":";
-    appendTemp(o, quant(s.tc2));
+    appendTemp(o, s.tc2);
     o += ",\"mode\":\"";
     o += modeName(s.mode);
     o += "\",\"heater\":";
@@ -197,9 +204,9 @@ void handleStatus() {
     if (s.mode == Mode::Auto) o += String(s.setpoint, 2);
     else o += "null";
     o += ",\"tc1_raw\":";
-    appendTemp(o, quant(s.tc1Raw));
+    appendTemp(o, s.tc1Raw);
     o += ",\"tc2_raw\":";
-    appendTemp(o, quant(s.tc2Raw));
+    appendTemp(o, s.tc2Raw);
     o += ",\"manual_power\":" + String(s.manualPower * 100, 1);
     o += ",\"kp\":" + g(s.kp) + ",\"ki\":" + g(s.ki) + ",\"kd\":" + g(s.kd);
     o += ",\"ff_loss\":" + g(s.ffLoss) + ",\"ff_heat\":" + g(s.ffHeat);
@@ -466,7 +473,7 @@ void netRecord(const AppStatus &s) {
     uint32_t now = millis();
     if (histCount && now - lastHistAt < HISTORY_INTERVAL_MS) return;
     lastHistAt = now;
-    int16_t sp = s.mode == Mode::Auto ? (int16_t)lroundf(s.setpoint * 4) : NO_TEMP;
+    int16_t sp = s.mode == Mode::Auto ? quant(s.setpoint) : NO_TEMP;
     hist[histCount % HISTORY_LEN] = {quant(s.tc1), quant(s.tc2), sp, (uint16_t)lroundf(s.power * 10000)};
     histCount++;
 }

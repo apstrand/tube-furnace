@@ -32,7 +32,7 @@ constexpr int AIN_SAMPLES = 16;          // averaged per reading
 constexpr float AIN_SMOOTHING = 0.15f;   // exponential smoothing per reading (1 = none)
 constexpr int AIN_FULL_MV = 2450;        // reading at the knob's full turn; the C3 ADC tops out near 2.5 V
 
-constexpr float TARGET_MIN_C = 0, TARGET_MAX_C = 850, TARGET_STEP_C = 5;
+constexpr float TARGET_MIN_C = 0, TARGET_MAX_C = 1200, TARGET_STEP_C = 5;
 constexpr float RATE_MIN = 1, RATE_MAX = 20, RATE_STEP = 0.5f;   // °C per minute
 
 // --- Auto mode controller (regulates TC1; TC2 only takes part in the safety trips) ---
@@ -68,7 +68,7 @@ constexpr uint32_t TC_READ_INTERVAL_MS = 500;
 constexpr float TC1_TAU_S = 0;
 constexpr float TC2_TAU_S = 0;
 constexpr int TC_SLOPE_SAMPLES = 16;   // slope fitted over this many readings (16 x 0.5 s = 8 s)
-constexpr uint32_t TC_SPI_HZ = 1000000;   // MAX6675 max is 4.3 MHz
+constexpr uint32_t TC_SPI_HZ = 1000000;   // MAX6675 max is 4.3 MHz, MAX31856 5 MHz
 #ifndef LCD_SPI_HZ_OVERRIDE
 constexpr uint32_t LCD_SPI_HZ = 40000000;
 #else
@@ -76,8 +76,13 @@ constexpr uint32_t LCD_SPI_HZ = LCD_SPI_HZ_OVERRIDE;
 #endif
 
 // Heater is forced off if either thermocouple faults or exceeds this.
-constexpr float HEATER_MAX_C = 900.0f;
+// TC1 is a MAX31856 (type K to 1372 °C).
+constexpr float HEATER_MAX_C = 1250.0f;
 static_assert(TARGET_MAX_C < HEATER_MAX_C, "target range must stay below the trip temperature");
+static_assert(HEATER_MAX_C < 1372.0f, "trip temperature must be within the MAX31856's type K range");
+// TC2 is a MAX6675: it reads at most 1023.75 °C and sticks there when hotter,
+// so a TC2 reading at full scale also forces the heater off.
+constexpr float TC2_FULL_SCALE_C = 1023.75f;
 
 // LCD: ST7796, 320x480 native portrait, used in landscape (480x320).
 constexpr int LCD_ROTATION = 1;

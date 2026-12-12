@@ -1,7 +1,7 @@
 # Tube furnace controller
 
-ESP32-C3 SuperMini board with on-board 0.42" OLED (SSD1306, 72x40), two MAX6675
-K-type thermocouple readers, a 3.5" ST7796 SPI LCD with FT6x36 capacitive touch,
+ESP32-C3 SuperMini board with on-board 0.42" OLED (SSD1306, 72x40), a MAX31856 (TC1)
+and a MAX6675 (TC2) K-type thermocouple reader, a 3.5" ST7796 SPI LCD with FT6x36 capacitive touch,
 and an N-channel MOSFET driving the heater.
 
 ## Wiring
@@ -11,13 +11,13 @@ All pins are set in `include/config.h`.
 | GPIO | Connects to |
 |------|-------------|
 | 0    | MOSFET gate (add a 10k pull-down to GND so the heater is off during boot/reset) |
-| 1    | SPI MISO: TC1 SO + TC2 SO |
+| 1    | SPI MISO: TC1 SDO + TC2 SO |
 | 2    | Analog input 1 (0-2.5 V) |
 | 3    | Analog input 2 (0-2.5 V) |
 | 4    | SPI SCK: TC1 SCK, TC2 SCK, LCD SCK |
 | 5    | I2C SDA: on-board OLED + touch CTP_SDA |
 | 6    | I2C SCL: on-board OLED + touch CTP_SCL |
-| 7    | SPI MOSI: LCD SDI |
+| 7    | SPI MOSI: LCD SDI, TC1 SDI |
 | 9    | TC1 CS (also the BOOT button; CS idles high, which BOOT needs) |
 | 10   | LCD CS |
 | 20   | TC2 CS |
@@ -41,7 +41,7 @@ lines and adjust `TOUCH_SWAP_XY` / `TOUCH_INVERT_X` / `TOUCH_INVERT_Y`.
 
 Two knobs (potentiometers between GND and 3V3, wiper to the analog input):
 
-- **AIN1 (GPIO2): target temperature**, 0-850 °C in 5 °C steps.
+- **AIN1 (GPIO2): target temperature**, 0-1200 °C in 5 °C steps.
 - **AIN2 (GPIO3): maximum rate of change**, 1-20 °C/min in 0.5 °C/min steps.
 
 The ADC reads up to about 2.5 V, so the last part of a knob's travel on 3V3
@@ -73,7 +73,9 @@ delivered together, so the MOSFET (or an SSR or relay behind it) always gets a
 pulse long enough to switch fully. Switching off takes effect at once.
 
 Either mode is refused, or stopped, if either thermocouple reads open or
-exceeds `HEATER_MAX_C` (900 °C). The heater is also forced off during firmware
+exceeds `HEATER_MAX_C` (1250 °C). TC1's MAX31856 reads type K up to 1372 °C;
+TC2's MAX6675 reads at most 1023.75 °C, so TC2 at full scale also switches the
+heater off: place TC2 where it stays cooler than that. The heater is also forced off during firmware
 updates and restarts.
 
 ### Slow probes
@@ -141,7 +143,7 @@ with status 400.
 | `GET /api/status` | Temperatures (`tc1`, `tc2`, `tc1_raw`, `tc2_raw`), `mode`, `power` (%), `target`, `rate`, `remote`, `sp`, controller terms `ff` `p` `i` `d`, gains, `max_c`, `max_power`, `trip`, knob mV, `ms` (device clock) |
 | `GET /api/history` | Last 2 h at 2 s: `[tc1, tc2, setpoint, power %]` per sample |
 | `POST /api/mode` | `mode=off\|manual\|auto`; for manual optionally `power=<%>` |
-| `GET/POST /api/control` | Any subset of: `target` (°C) and `rate` (°C/min), which take over from the knobs until one is turned; `knobs=1` to hand back; `kp`, `ki`, `kd`, `ff_loss`, `ff_heat` (`ff_heat=0` disables ramp feed-forward); `max_power` (%); `save=1` keeps gains, feed-forward and max power across restarts; `max_c` (trip temperature, back to 900 °C on restart); `manual_power` (%) |
+| `GET/POST /api/control` | Any subset of: `target` (°C) and `rate` (°C/min), which take over from the knobs until one is turned; `knobs=1` to hand back; `kp`, `ki`, `kd`, `ff_loss`, `ff_heat` (`ff_heat=0` disables ramp feed-forward); `max_power` (%); `save=1` keeps gains, feed-forward and max power across restarts; `max_c` (trip temperature, back to 1250 °C on restart); `manual_power` (%) |
 | `GET/POST /api/config` | Network settings (see Settings on the page) |
 | `POST /update` | Firmware upload (`curl -F firmware=@firmware.bin`) |
 
