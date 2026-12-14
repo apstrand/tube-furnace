@@ -58,7 +58,8 @@ Modes, chosen with the two buttons on the LCD or the web page:
   degrees (`CTRL_APPROACH_S`) so heat still on its way doesn't overshoot.
   The heater on-time fraction (shown as power, capped at `max_power`, default 10%) is
   mostly feed-forward: the power to hold the setpoint (`ff_loss` per °C above
-  ambient) plus the power to ramp it (rate / `ff_heat`). A PI loop trims
+  ambient, plus `ff_rad` × (K/1000)⁴ for radiation, which dominates when hot)
+  plus the power to ramp it (rate / `ff_heat`). A PI loop trims
   the rest. This furnace is well insulated with a very strong heater: about
   0.18% holds 70 °C, full power would heat it ~29 °C/s, and TC1 lags the heat
   by about 70 s. Values in `config.h` were measured on it with
@@ -143,7 +144,7 @@ with status 400.
 | `GET /api/status` | Temperatures (`tc1`, `tc2`, `tc1_raw`, `tc2_raw`), `mode`, `power` (%), `target`, `rate`, `remote`, `sp`, controller terms `ff` `p` `i` `d`, gains, `max_c`, `max_power`, `trip`, knob mV, `ms` (device clock) |
 | `GET /api/history` | Last 2 h at 2 s: `[tc1, tc2, setpoint, power %]` per sample |
 | `POST /api/mode` | `mode=off\|manual\|auto`; for manual optionally `power=<%>` |
-| `GET/POST /api/control` | Any subset of: `target` (°C) and `rate` (°C/min), which take over from the knobs until one is turned; `knobs=1` to hand back; `kp`, `ki`, `kd`, `ff_loss`, `ff_heat` (`ff_heat=0` disables ramp feed-forward); `max_power` (%); `save=1` keeps gains, feed-forward and max power across restarts; `max_c` (trip temperature, back to 1250 °C on restart); `manual_power` (%) |
+| `GET/POST /api/control` | Any subset of: `target` (°C) and `rate` (°C/min), which take over from the knobs until one is turned; `knobs=1` to hand back; `kp`, `ki`, `kd`, `ff_loss`, `ff_rad`, `ff_heat` (`ff_heat=0` disables ramp feed-forward); `max_power` (%); `save=1` keeps gains, feed-forward and max power across restarts; `max_c` (trip temperature, back to 1250 °C on restart); `manual_power` (%) |
 | `GET/POST /api/config` | Network settings (see Settings on the page) |
 | `POST /update` | Firmware upload (`curl -F firmware=@firmware.bin`) |
 
@@ -167,14 +168,25 @@ stops.
 pio run -e ota -t upload
 ```
 
-This uses `hostname` and `web_pass` from `[furnace]`. During the upload the
+This builds the firmware, sends it to `<hostname>.local` and restarts the board,
+in about 40 seconds. **The heater switches off and the board comes back in Off
+mode**, so don't update during a run or a controlled cool-down: a hot furnace
+then cools as fast as it can.
+
+If the name isn't found, give the board's address (shown on the LCD):
+
+```sh
+pio run -e ota -t upload --upload-port 192.168.x.x
+```
+
+The upload uses `hostname` and `web_pass` from `[furnace]`. During the upload the
 board connects back to your computer on TCP port 3233 (`ota_host_port`), so a
 firewall must let that in, e.g. `sudo ufw allow proto tcp from 192.168.0.0/16 to any port 3233`.
 If the upload stops at "No response from device", that port is blocked. If you changed the
 password on the web page, set `ota_pass` in `furnace_local.ini`.
 
-Or upload `.pio/build/esp32c3/firmware.bin` under **Firmware update** on the
-web page. The partition table (`min_spiffs.csv`, two 1.9 MB app slots) can only
+Or build with `pio run -e esp32c3` and upload `.pio/build/esp32c3/firmware.bin`
+under **Firmware update** on the web page, which doesn't need the firewall port. The partition table (`min_spiffs.csv`, two 1.9 MB app slots) can only
 be changed over USB.
 
 ## Build / flash

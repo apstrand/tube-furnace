@@ -25,7 +25,7 @@ struct AppStatus {
     bool remote;        // target and rate set over the API rather than the knobs
     float setpoint;     // ramped setpoint, °C (Auto only)
     float pTerm, iTerm, dTerm, ffTerm;   // controller terms (Auto only)
-    float kp, ki, kd, ffLoss, ffHeat;
+    float kp, ki, kd, ffLoss, ffRad, ffHeat;
     float maxC;         // heater trips off above this (≤ HEATER_MAX_C)
     float maxPower;     // 0..1 cap on heater power, Auto and Manual
     const char *trip;   // why the heater was last refused or forced off, or nullptr
@@ -39,7 +39,7 @@ const char *appSetMode(Mode m);                 // same safety checks as the tou
 const char *appSetManualPower(float p);         // 0..1
 const char *appSetTarget(float target, float rate);   // takes over from the knobs
 void appUseKnobs();                             // knobs set target and rate again
-const char *appSetGains(float kp, float ki, float kd, float ffLoss, float ffHeat, bool save);
+const char *appSetGains(float kp, float ki, float kd, float ffLoss, float ffRad, float ffHeat, bool save);
 const char *appSetMaxPower(float p, bool save);   // 0..1
 const char *appSetMaxC(float c);                // lowers (or restores) the trip temperature
 

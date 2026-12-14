@@ -250,7 +250,7 @@ AppStatus appStatus() {
     bool a = mode == Mode::Auto;
     return {r1, r2, raw1, raw2, mode, heaterOn, power, manualPower, target, rate, remoteTarget,
             a ? pid.setpoint() : 0.0f, a ? pid.pTerm() : 0.0f, a ? pid.iTerm() : 0.0f, a ? pid.dTerm() : 0.0f,
-            a ? pid.ffTerm() : 0.0f, pid.gains.kp, pid.gains.ki, pid.gains.kd, pid.gains.ffLoss, pid.gains.ffHeat, maxC, pid.cap, tripReason, ainMv[0], ainMv[1]};
+            a ? pid.ffTerm() : 0.0f, pid.gains.kp, pid.gains.ki, pid.gains.kd, pid.gains.ffLoss, pid.gains.ffRad, pid.gains.ffHeat, maxC, pid.cap, tripReason, ainMv[0], ainMv[1]};
 }
 
 const char *appSetManualPower(float p) {
@@ -287,6 +287,7 @@ static void loadGains() {
     pid.gains.ki = p.getFloat("ki", CTRL_KI);
     pid.gains.kd = p.getFloat("kd", CTRL_KD);
     pid.gains.ffLoss = p.getFloat("ff_loss", CTRL_FF_LOSS);
+    pid.gains.ffRad = p.getFloat("ff_rad", CTRL_FF_RAD);
     pid.gains.ffHeat = p.getFloat("ff_heat", CTRL_FF_HEAT);
     pid.cap = p.getFloat("max_power", CTRL_MAX_POWER);
     p.end();
@@ -306,10 +307,10 @@ const char *appSetMaxPower(float pw, bool save) {
     return nullptr;
 }
 
-const char *appSetGains(float kp, float ki, float kd, float ffLoss, float ffHeat, bool save) {
+const char *appSetGains(float kp, float ki, float kd, float ffLoss, float ffRad, float ffHeat, bool save) {
     if (!(kp >= 0 && kp <= 10 && ki >= 0 && ki <= 1 && kd >= 0 && kd <= 1000)) return "gain out of range";
-    if (!(ffLoss >= 0 && ffLoss <= 0.01f && ffHeat >= 0 && ffHeat <= 100000)) return "feed-forward out of range";
-    pid.gains = {kp, ki, kd, ffLoss, ffHeat};
+    if (!(ffLoss >= 0 && ffLoss <= 0.01f && ffRad >= 0 && ffRad <= 1 && ffHeat >= 0 && ffHeat <= 100000)) return "feed-forward out of range";
+    pid.gains = {kp, ki, kd, ffLoss, ffRad, ffHeat};
     if (save) {
         Preferences p;
         p.begin("ctrl", false);
@@ -317,10 +318,11 @@ const char *appSetGains(float kp, float ki, float kd, float ffLoss, float ffHeat
         p.putFloat("ki", ki);
         p.putFloat("kd", kd);
         p.putFloat("ff_loss", ffLoss);
+        p.putFloat("ff_rad", ffRad);
         p.putFloat("ff_heat", ffHeat);
         p.end();
     }
-    Serial.printf("gains kp=%g ki=%g kd=%g ff_loss=%g ff_heat=%g%s\n", kp, ki, kd, ffLoss, ffHeat,
+    Serial.printf("gains kp=%g ki=%g kd=%g ff_loss=%g ff_rad=%g ff_heat=%g%s\n", kp, ki, kd, ffLoss, ffRad, ffHeat,
                   save ? " (saved)" : "");
     return nullptr;
 }

@@ -42,6 +42,7 @@ constexpr float RATE_MIN = 1, RATE_MAX = 20, RATE_STEP = 0.5f;   // °C per minu
 // feeds forward the power the setpoint needs (losses + ramp), and the PID only
 // trims, gently enough to wait out the delay. Output is 0..1.
 constexpr float CTRL_FF_LOSS = 0.000035f;   // hold power per °C above CTRL_AMBIENT_C
+constexpr float CTRL_FF_RAD = 0.042f;       // radiated hold power per (K/1000)^4: 10% held 865 °C
 constexpr float CTRL_FF_HEAT = 29.2f;       // °C/s the furnace rises per unit of power
 constexpr float CTRL_AMBIENT_C = 20.0f;
 constexpr float CTRL_KP = 0.0005f;        // output per °C of error

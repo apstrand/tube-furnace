@@ -7,6 +7,7 @@ struct Gains {
     float ki = CTRL_KI;   // output per °C·s of accumulated error
     float kd = CTRL_KD;   // output per °C/s of rise (acts on the measurement, not the setpoint)
     float ffLoss = CTRL_FF_LOSS;   // feed-forward: hold power per °C above ambient
+    float ffRad = CTRL_FF_RAD;     // feed-forward: radiated hold power per (K/1000)^4
     float ffHeat = CTRL_FF_HEAT;   // feed-forward: °C/s per unit power (0 = no ramp feed-forward)
 };
 
@@ -54,7 +55,8 @@ public:
 
         // Feed-forward: power to hold the setpoint plus power to move it.
         float spRate = dt > 0 ? (sp_ - spBefore) / dt : 0;
-        ff_ = gains.ffLoss * (sp_ - CTRL_AMBIENT_C) + (gains.ffHeat > 0 ? spRate / gains.ffHeat : 0);
+        // Conduction grows linearly with temperature, radiation with its 4th power.
+        ff_ = gains.ffLoss * (sp_ - CTRL_AMBIENT_C) + gains.ffRad * (k4(sp_) - k4(CTRL_AMBIENT_C)) + (gains.ffHeat > 0 ? spRate / gains.ffHeat : 0);
         if (ff_ < 0) ff_ = 0;
 
         float e = sp_ - measured;
@@ -70,6 +72,10 @@ public:
     }
 
 private:
+    static float k4(float c) {   // absolute temperature in 1000 K, to the 4th power
+        float k = (c + 273.15f) / 1000.0f;
+        return k * k * k * k;
+    }
     float clamp(float v) const { return v < 0 ? 0 : v > cap ? cap : v; }
     float sp_ = 0, integ_ = 0, out_ = 0, prev_ = 0, dFilt_ = 0, p_ = 0, d_ = 0, ff_ = 0;
 };

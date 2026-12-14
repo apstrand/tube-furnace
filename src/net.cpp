@@ -209,7 +209,7 @@ void handleStatus() {
     appendTemp(o, s.tc2Raw);
     o += ",\"manual_power\":" + String(s.manualPower * 100, 1);
     o += ",\"kp\":" + g(s.kp) + ",\"ki\":" + g(s.ki) + ",\"kd\":" + g(s.kd);
-    o += ",\"ff_loss\":" + g(s.ffLoss) + ",\"ff_heat\":" + g(s.ffHeat);
+    o += ",\"ff_loss\":" + g(s.ffLoss) + ",\"ff_rad\":" + g(s.ffRad) + ",\"ff_heat\":" + g(s.ffHeat);
     o += ",\"p\":" + g(s.pTerm) + ",\"i\":" + g(s.iTerm) + ",\"d\":" + g(s.dTerm) + ",\"ff\":" + g(s.ffTerm);
     o += ",\"max_c\":" + String(s.maxC, 1) + ",\"max_power\":" + g(s.maxPower * 100);
     o += ",\"ms\":" + String(millis());
@@ -252,7 +252,7 @@ void handleMode() {
 //   target (°C) and rate (°C/min): take over from the knobs (rate defaults to the current one)
 //   knobs=1: hand target and rate back to the knobs
 //   kp, ki, kd: controller gains (missing ones keep their value); save=1 keeps them in NVS
-//   ff_loss (power per °C above ambient), ff_heat (°C/s per unit power, 0 = off): feed-forward
+//   ff_loss (power per °C above ambient), ff_rad (power per (K/1000)^4), ff_heat (°C/s per unit power, 0 = off): feed-forward
 //   max_c: trip temperature (30..HEATER_MAX_C); resets to HEATER_MAX_C on restart
 //   manual_power: Manual mode power in percent
 //   max_power: cap on heater power in percent, Auto and Manual (save=1 keeps it)
@@ -260,17 +260,17 @@ void handleControl() {
     if (!auth()) return;
     if (server.method() == HTTP_POST) {
         AppStatus s = appStatus();
-        float t = s.target, r = s.rate, kp = s.kp, ki = s.ki, kd = s.kd, fl = s.ffLoss, fh = s.ffHeat, mc, mp, xp;
+        float t = s.target, r = s.rate, kp = s.kp, ki = s.ki, kd = s.kd, fl = s.ffLoss, fr = s.ffRad, fh = s.ffHeat, mc, mp, xp;
         const char *err = nullptr;
         bool okArgs = argFloat("target", t) && argFloat("rate", r) && argFloat("kp", kp) && argFloat("ki", ki) &&
-                      argFloat("kd", kd) && argFloat("ff_loss", fl) && argFloat("ff_heat", fh) && argFloat("max_c", mc) && argFloat("manual_power", mp) && argFloat("max_power", xp);
+                      argFloat("kd", kd) && argFloat("ff_loss", fl) && argFloat("ff_rad", fr) && argFloat("ff_heat", fh) && argFloat("max_c", mc) && argFloat("manual_power", mp) && argFloat("max_power", xp);
         if (!okArgs) err = "values must be numbers";
         if (!err && server.hasArg("max_c")) err = appSetMaxC(mc);
         if (!err && server.hasArg("max_power")) err = appSetMaxPower(xp / 100, server.arg("save") == "1");
         if (!err && server.hasArg("manual_power")) err = appSetManualPower(mp / 100);
         if (!err && (server.hasArg("kp") || server.hasArg("ki") || server.hasArg("kd") || server.hasArg("ff_loss") ||
-                     server.hasArg("ff_heat") || server.hasArg("save")))
-            err = appSetGains(kp, ki, kd, fl, fh, server.arg("save") == "1");
+                     server.hasArg("ff_rad") || server.hasArg("ff_heat") || server.hasArg("save")))
+            err = appSetGains(kp, ki, kd, fl, fr, fh, server.arg("save") == "1");
         if (!err && server.arg("knobs") == "1") appUseKnobs();
         else if (!err && (server.hasArg("target") || server.hasArg("rate"))) err = appSetTarget(t, r);
         Serial.printf("web: control %s%s\n", err ? "refused: " : "ok", err ? err : "");
@@ -282,7 +282,7 @@ void handleControl() {
     AppStatus s = appStatus();
     sendJson(200, "{\"ok\":true,\"target\":" + String(s.target, 1) + ",\"rate\":" + String(s.rate, 2) +
                       ",\"remote\":" + (s.remote ? "true" : "false") + ",\"kp\":" + g(s.kp) + ",\"ki\":" + g(s.ki) +
-                      ",\"kd\":" + g(s.kd) + ",\"ff_loss\":" + g(s.ffLoss) +
+                      ",\"kd\":" + g(s.kd) + ",\"ff_loss\":" + g(s.ffLoss) + ",\"ff_rad\":" + g(s.ffRad) +
                       ",\"ff_heat\":" + g(s.ffHeat) + ",\"max_c\":" + String(s.maxC, 1) +
                       ",\"max_power\":" + g(s.maxPower * 100) + ",\"manual_power\":" + g(s.manualPower * 100) +
                       "}");
